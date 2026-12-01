@@ -60,7 +60,6 @@ static NSArray<UIButton *> *DuoSortedSourceButtons(UIView *tabBar) {
     NSMutableArray *arr = [NSMutableArray array];
     for (UIView *v in all) {
         if (![v isKindOfClass:[UIButton class]]) continue;
-        if (v.hidden) continue;
         [arr addObject:(UIButton *)v];
     }
     [arr sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) {
@@ -177,6 +176,10 @@ static void DuoClearStoredCenters(void) {
         DuoCollectViews(window, feedBtnCls, btns);
         for (UIView *b in btns) objc_setAssociatedObject(b, kDuoOrigCenterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // 兜底的通用 UIButton 也清空
+    NSMutableArray *allBtns = [NSMutableArray array];
+    DuoCollectViews(window, [UIButton class], allBtns);
+    for (UIView *b in allBtns) objc_setAssociatedObject(b, kDuoOrigCenterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     Class searchCls = NSClassFromString(@"AWESearchEntranceView");
     if (searchCls) {
         NSMutableArray *views = [NSMutableArray array];
@@ -209,17 +212,26 @@ static void DuoApplyPositionAdjustments(void) {
         sy = (CGFloat)DuoOffsetForKey(@"DYYYDuoSearchYFolded", 0);
     }
 
-    // 互动按钮：AWEFeedVideoButton（点赞/评论/收藏/分享）
+    // 互动按钮：AWEFeedVideoButton（点赞/评论/收藏/分享），找不到就用右侧中部的通用 UIButton 兜底
     Class feedBtnCls = NSClassFromString(@"AWEFeedVideoButton");
-    if (feedBtnCls) {
-        NSMutableArray *btns = [NSMutableArray array];
-        DuoCollectViews(window, feedBtnCls, btns);
-        for (UIView *b in btns) {
-            // 只调右侧的互动按钮（中心 x 在屏幕右 40% 内）
-            CGPoint c = [b.superview convertPoint:b.center toView:window];
-            if (c.x > window.bounds.size.width * 0.6) {
-                DuoShiftView(b, ix, iy);
-            }
+    NSMutableArray *btns = [NSMutableArray array];
+    if (feedBtnCls) DuoCollectViews(window, feedBtnCls, btns);
+    // 兜底：右侧中部（y 在 30%-85% 之间、x 在右 40% 内）的所有 UIButton
+    NSMutableArray *allBtns = [NSMutableArray array];
+    DuoCollectViews(window, [UIButton class], allBtns);
+    for (UIView *b in allBtns) {
+        if ([btns containsObject:b]) continue;
+        CGPoint c = [b.superview convertPoint:b.center toView:window];
+        CGFloat h = window.bounds.size.height;
+        CGFloat w = window.bounds.size.width;
+        if (c.x > w * 0.6 && c.y > h * 0.3 && c.y < h * 0.85) {
+            [btns addObject:b];
+        }
+    }
+    for (UIView *b in btns) {
+        CGPoint c = [b.superview convertPoint:b.center toView:window];
+        if (c.x > window.bounds.size.width * 0.6) {
+            DuoShiftView(b, ix, iy);
         }
     }
     // 搜索入口：AWESearchEntranceView
@@ -259,15 +271,21 @@ static void DuoRestorePositions(void) {
 
 @implementation DYYYDuoBridgeDelegate
 
-- (void)tabBarController:(UITabBarController *)tabBarController didSelectViewController:(UIViewController *)viewController {
+// 拦截选择，不让系统显示空白的 dummy VC（否则点一下就黑屏），
+// 改为手动转发给抖音原底栏按钮
+- (BOOL)tabBarController:(UITabBarController *)tabBarController shouldSelectViewController:(UIViewController *)viewController {
     NSInteger idx = [tabBarController.viewControllers indexOfObject:viewController];
-    if (idx == NSNotFound) return;
+    if (idx == NSNotFound) return NO;
     UIView *tabBar = DuoFindTabBar();
     NSArray<UIButton *> *src = DuoSortedSourceButtons(tabBar);
     if (idx >= 0 && idx < (NSInteger)src.count) {
         UIButton *srcBtn = src[idx];
         [srcBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
     }
+    return NO;
+}
+
+- (void)tabBarController:(UITabBarController *)tabBarController didSelectViewController:(UIViewController *)viewController {
 }
 
 @end
@@ -345,7 +363,18 @@ static void DuoSyncTick(void) {
     for (NSInteger i = 0; i < (NSInteger)src.count && i < (NSInteger)gBridgeTBC.viewControllers.count; i++) {
         UIButton *srcBtn = src[i];
         UIViewController *vc = gBridgeTBC.viewControllers[i];
-        UIImage *img = srcBtn.currentImage ?: srcBtn.imageView.image;
+        // 图标：多路取，currentImage / imageView / 各 state / 子视图里的 UIImageView
+        UIImage *img = srcBtn.currentImage;
+        if (!img) img = srcBtn.imageView.image;
+        if (!img) img = [srcBtn imageForState:UIControlStateNormal];
+        if (!img) img = [srcBtn imageForState:UIControlStateSelected];
+        if (!img) {
+            NSMutableArray *ivs = [NSMutableArray array];
+            DuoCollectViews(srcBtn, [UIImageView class], ivs);
+            for (UIImageView *iv in ivs) {
+                if (iv.image) { img = iv.image; break; }
+            }
+        }
         NSString *title = srcBtn.accessibilityLabel ?: @"";
         // 只在图标或标题变了时才更新，避免反复刷新
         if (img && vc.tabBarItem.image != img) {
