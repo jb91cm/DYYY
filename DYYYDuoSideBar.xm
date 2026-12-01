@@ -1,11 +1,12 @@
 // DYYYDuoSideBar.xm
-// Duo 侧边液态玻璃标签栏：把抖音底部栏变成 iPhone Duo 右侧竖向液态玻璃栏
-// 构建触发：启用 fork 工作流后的第一次编译
-// 重试：第 1 次运行因 GitHub macOS 机器满了没接单，重新触发
-// 重试：第 2 次运行同样没接单（排队 15 分钟后被取消），再试一次，这次排队等久一点
-// 原理：隐藏原生的 AWENormalModeTabBar（alpha=0 + 禁触摸），在 keyWindow 右侧
-// 放一个竖向毛玻璃胶囊栏，图标复用原按钮的 currentImage，点击转发给原按钮，
-// 选中态（status==2）与角标（DUXBadge）实时同步。展开、合上都生效。
+// Duo 官方侧边栏桥接：让 iOS 27.1 系统的官方 Duo 玻璃侧栏真正显示抖音的标签页
+// 原理：抖音的 AWENormalModeTabBar 是自定义 UIView，不是标准 UITabBar，
+// 系统认不出来，所以官方侧栏是空的。这里建一个隐藏的 UITabBarController，
+// 它的 UITabBarItem 从抖音原底栏按钮实时复制图标/角标，系统检测到这个
+// UITabBarController 后会把它的标签页填进官方 Duo 侧栏。点官方侧栏时，
+// 通过 UITabBarControllerDelegate 转发给抖音原底栏按钮。
+// 同时把原底栏 hidden=YES，让视频画面扩展到底部，消除底部黑条，
+// 点赞/收藏/作者标题等视频 UI 跟着回到正确位置。展开、合上都生效。
 
 #import "AwemeHeaders.h"
 #import "DYYYUtils.h"
@@ -14,9 +15,6 @@
 #import <QuartzCore/QuartzCore.h>
 
 static NSString *const kDuoSideBarKey = @"DYYYDuoSideBar";
-static const CGFloat kDuoBarWidth = 58.0;
-static const CGFloat kDuoBtnSize = 44.0;
-static const CGFloat kDuoBarPad = 10.0;
 
 static BOOL DuoEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:kDuoSideBarKey];
@@ -115,180 +113,46 @@ static NSDictionary<NSNumber *, NSString *> *DuoBadgeMapForTabBar(UIView *tabBar
     return map;
 }
 
-#pragma mark - Side bar view
+#pragma mark - Bridge delegate
 
-@interface DYYYDuoSideBarView : UIView
-@property (nonatomic, strong) UIVisualEffectView *glassView;
-@property (nonatomic, strong) NSMutableArray<UIButton *> *buttons;
-@property (nonatomic, strong) NSMutableArray<UIView *> *selectedBgs;
-@property (nonatomic, strong) NSMutableArray<UILabel *> *badgeLabels;
-- (void)rebuildWithSourceButtons:(NSArray<UIButton *> *)src;
-- (void)syncWithSourceButtons:(NSArray<UIButton *> *)src
-                       tabBar:(UIView *)tabBar;
-- (void)layoutInWindow:(UIWindow *)window;
+@interface DYYYDuoBridgeDelegate : NSObject <UITabBarControllerDelegate>
 @end
 
-@implementation DYYYDuoSideBarView
+@implementation DYYYDuoBridgeDelegate
 
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.backgroundColor = [UIColor clearColor];
-        self.layer.masksToBounds = NO;
-        self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOpacity = 0.25;
-        self.layer.shadowRadius = 12;
-        self.layer.shadowOffset = CGSizeMake(0, 4);
-
-        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
-        _glassView = [[UIVisualEffectView alloc] initWithEffect:blur];
-        _glassView.layer.cornerRadius = kDuoBarWidth / 2;
-        _glassView.layer.masksToBounds = YES;
-        _glassView.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.25].CGColor;
-        _glassView.layer.borderWidth = 0.5;
-        [self addSubview:_glassView];
-
-        _buttons = [NSMutableArray array];
-        _selectedBgs = [NSMutableArray array];
-        _badgeLabels = [NSMutableArray array];
-    }
-    return self;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    self.layer.cornerRadius = kDuoBarWidth / 2;
-    _glassView.frame = self.bounds;
-    _glassView.layer.cornerRadius = kDuoBarWidth / 2;
-}
-
-- (void)layoutInWindow:(UIWindow *)window {
-    CGFloat h = kDuoBarPad * 2 + (CGFloat)self.buttons.count * kDuoBtnSize;
-    CGFloat x = window.bounds.size.width - kDuoBarWidth - 10;
-    CGFloat y = (window.bounds.size.height - h) / 2;
-    if (y < 0) y = 0;
-    self.frame = CGRectMake(x, y, kDuoBarWidth, h);
-    [self setNeedsLayout];
-}
-
-- (void)rebuildWithSourceButtons:(NSArray<UIButton *> *)src {
-    for (UIButton *b in self.buttons) [b removeFromSuperview];
-    [self.buttons removeAllObjects];
-    [self.selectedBgs removeAllObjects];
-    [self.badgeLabels removeAllObjects];
-    for (NSInteger i = 0; i < (NSInteger)src.count; i++) {
-        UIButton *srcBtn = src[i];
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        btn.tag = i;
-        btn.frame = CGRectMake((kDuoBarWidth - kDuoBtnSize) / 2,
-                               kDuoBarPad + i * kDuoBtnSize,
-                               kDuoBtnSize, kDuoBtnSize);
-        btn.layer.cornerRadius = kDuoBtnSize / 2;
-        btn.clipsToBounds = YES;
-        UIImage *img = srcBtn.currentImage ?: srcBtn.imageView.image;
-        if (img) [btn setImage:img forState:UIControlStateNormal];
-        [btn addTarget:self
-                      action:@selector(sideButtonTapped:)
-            forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:btn];
-        [self.buttons addObject:btn];
-
-        UIView *selBg = [[UIView alloc] initWithFrame:btn.bounds];
-        selBg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.22];
-        selBg.layer.cornerRadius = kDuoBtnSize / 2;
-        selBg.userInteractionEnabled = NO;
-        selBg.hidden = YES;
-        [btn insertSubview:selBg atIndex:0];
-        [self.selectedBgs addObject:selBg];
-
-        UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(kDuoBtnSize - 16, 0, 18, 18)];
-        badge.backgroundColor = [UIColor systemRedColor];
-        badge.textColor = [UIColor whiteColor];
-        badge.font = [UIFont boldSystemFontOfSize:11];
-        badge.textAlignment = NSTextAlignmentCenter;
-        badge.layer.cornerRadius = 9;
-        badge.clipsToBounds = YES;
-        badge.hidden = YES;
-        badge.userInteractionEnabled = NO;
-        [btn addSubview:badge];
-        [self.badgeLabels addObject:badge];
-    }
-    [self setNeedsLayout];
-}
-
-- (void)syncWithSourceButtons:(NSArray<UIButton *> *)src
-                       tabBar:(UIView *)tabBar {
-    if (src.count != self.buttons.count) {
-        [self rebuildWithSourceButtons:src];
-    }
-    NSDictionary<NSNumber *, NSString *> *badgeMap = DuoBadgeMapForTabBar(tabBar, src);
-    for (NSInteger i = 0; i < (NSInteger)src.count && i < (NSInteger)self.buttons.count; i++) {
-        UIButton *srcBtn = src[i];
-        UIButton *btn = self.buttons[i];
-        @try {
-            UIImage *img = srcBtn.currentImage ?: srcBtn.imageView.image;
-            if (img) [btn setImage:img forState:UIControlStateNormal];
-            NSNumber *st = [srcBtn valueForKey:@"status"];
-            BOOL selected = st && [st integerValue] == 2;
-            self.selectedBgs[i].hidden = !selected;
-        } @catch (__unused NSException *e) {
-        }
-        UILabel *badge = self.badgeLabels[i];
-        NSString *text = badgeMap[@(i)];
-        if (text) {
-            badge.hidden = NO;
-            badge.text = text;
-            if (text.length == 0) {
-                // 只有红点没有数字
-                badge.frame = CGRectMake(kDuoBtnSize - 12, 4, 10, 10);
-                badge.layer.cornerRadius = 5;
-            } else {
-                CGFloat w = text.length > 1 ? 24 : 18;
-                badge.frame = CGRectMake(kDuoBtnSize - w + 4, 0, w, 18);
-                badge.layer.cornerRadius = 9;
-            }
-        } else {
-            badge.hidden = YES;
-        }
-    }
-}
-
-- (void)sideButtonTapped:(UIButton *)sender {
+- (void)tabBarController:(UITabBarController *)tabBarController didSelectViewController:(UIViewController *)viewController {
+    NSInteger idx = [tabBarController.viewControllers indexOfObject:viewController];
+    if (idx == NSNotFound) return;
     UIView *tabBar = DuoFindTabBar();
     NSArray<UIButton *> *src = DuoSortedSourceButtons(tabBar);
-    NSInteger idx = sender.tag;
     if (idx >= 0 && idx < (NSInteger)src.count) {
         UIButton *srcBtn = src[idx];
         [srcBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
-        // 立即同步一次选中态
-        [self syncWithSourceButtons:src tabBar:tabBar];
     }
 }
 
 @end
 
-#pragma mark - Manager
+#pragma mark - Bridge manager
 
-// 定时器回调（前向声明，避免编译器警告）
-@interface DYYYDuoSideBarView (Timer)
-+ (void)duoTimerFired;
-@end
-
-static DYYYDuoSideBarView *gSideBar = nil;
+static UITabBarController *gBridgeTBC = nil;
+static DYYYDuoBridgeDelegate *gBridgeDelegate = nil;
 static NSTimer *gSyncTimer = nil;
 static BOOL gDuoWasOn = NO;
 
 static void DuoSyncTick(void) {
     if (!DuoShouldShow()) {
-        // 设置被关掉或变窄屏：恢复原底栏并收起侧栏
         if (gDuoWasOn) {
             gDuoWasOn = NO;
             UIView *tabBar = DuoFindTabBar();
             if (tabBar) {
+                tabBar.hidden = NO;
                 tabBar.alpha = 1;
                 tabBar.userInteractionEnabled = YES;
             }
-            gSideBar.hidden = YES;
+            if (gBridgeTBC) {
+                gBridgeTBC.view.hidden = YES;
+            }
             [gSyncTimer invalidate];
             gSyncTimer = nil;
         }
@@ -297,49 +161,105 @@ static void DuoSyncTick(void) {
     gDuoWasOn = YES;
     UIWindow *window = DuoKeyWindow();
     UIView *tabBar = DuoFindTabBar();
-    if (!window || !tabBar) {
-        gSideBar.hidden = YES;
+    if (!window || !tabBar) return;
+    // 抖音自己把底栏藏了（比如进了二级页面），桥接也跟着停
+    if (tabBar.hidden && tabBar.alpha == 1) {
+        // 抖音自己藏的（不是我们藏的），不干预
         return;
     }
-    // 抖音自己把底栏藏了（比如进了二级页面），侧栏也跟着藏
-    if (tabBar.hidden) {
-        gSideBar.hidden = YES;
-        return;
-    }
-    // 藏住原底栏（只改透明度与触摸，hidden 留给抖音自己控制）
-    tabBar.alpha = 0;
-    tabBar.userInteractionEnabled = NO;
 
     NSArray<UIButton *> *src = DuoSortedSourceButtons(tabBar);
-    if (src.count == 0) {
-        gSideBar.hidden = YES;
-        return;
+    if (src.count == 0) return;
+
+    UIViewController *rootVC = window.rootViewController;
+    if (!rootVC) return;
+
+    // 创建桥接 UITabBarController（只建一次）
+    if (!gBridgeTBC) {
+        gBridgeTBC = [[UITabBarController alloc] init];
+        gBridgeDelegate = [[DYYYDuoBridgeDelegate alloc] init];
+        gBridgeTBC.delegate = gBridgeDelegate;
+        // 视图藏起来，不显示重复的底栏，但控制器层级要让系统检测到
+        gBridgeTBC.view.frame = CGRectZero;
+        gBridgeTBC.view.hidden = YES;
+        [rootVC addChildViewController:gBridgeTBC];
+        [rootVC.view addSubview:gBridgeTBC.view];
+        [gBridgeTBC didMoveToParentViewController:rootVC];
     }
-    if (!gSideBar) {
-        gSideBar = [[DYYYDuoSideBarView alloc] initWithFrame:CGRectZero];
-        gSideBar.hidden = YES;
+    gBridgeTBC.view.hidden = YES;
+
+    // 按原底栏按钮数重建桥接的 viewControllers（只在数量变时重建）
+    if (gBridgeTBC.viewControllers.count != src.count) {
+        NSMutableArray *vcs = [NSMutableArray array];
+        for (NSInteger i = 0; i < (NSInteger)src.count; i++) {
+            UIViewController *vc = [[UIViewController alloc] init];
+            vc.view.backgroundColor = [UIColor clearColor];
+            [vcs addObject:vc];
+        }
+        gBridgeTBC.viewControllers = vcs;
     }
-    if (!gSideBar.superview) {
-        [window addSubview:gSideBar];
+
+    // 同步图标、标题、角标、选中态
+    NSDictionary<NSNumber *, NSString *> *badgeMap = DuoBadgeMapForTabBar(tabBar, src);
+    for (NSInteger i = 0; i < (NSInteger)src.count && i < (NSInteger)gBridgeTBC.viewControllers.count; i++) {
+        UIButton *srcBtn = src[i];
+        UIViewController *vc = gBridgeTBC.viewControllers[i];
+        UIImage *img = srcBtn.currentImage ?: srcBtn.imageView.image;
+        NSString *title = srcBtn.accessibilityLabel ?: @"";
+        // 只在图标或标题变了时才更新，避免反复刷新
+        if (img && vc.tabBarItem.image != img) {
+            vc.tabBarItem.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
+        if (![vc.tabBarItem.title isEqualToString:title]) {
+            vc.tabBarItem.title = title;
+        }
+        NSString *badge = badgeMap[@(i)];
+        NSString *badgeValue = nil;
+        if (badge) {
+            badgeValue = badge.length ? badge : @"";
+            // 空串在 UITabBarItem 里显示为红点需要设为 @" "，这里用数字或空
+            if (badge.length == 0) badgeValue = @"";
+        }
+        if ((vc.tabBarItem.badgeValue == nil) != (badgeValue == nil) ||
+            (badgeValue && ![vc.tabBarItem.badgeValue isEqualToString:badgeValue])) {
+            vc.tabBarItem.badgeValue = badgeValue;
+        }
+        @try {
+            NSNumber *st = [srcBtn valueForKey:@"status"];
+            if (st && [st integerValue] == 2 && gBridgeTBC.selectedIndex != i) {
+                gBridgeTBC.selectedIndex = i;
+            }
+        } @catch (__unused NSException *e) {
+        }
     }
-    // 侧栏要盖在最上面
-    [window bringSubviewToFront:gSideBar];
-    [gSideBar syncWithSourceButtons:src tabBar:tabBar];
-    [gSideBar layoutInWindow:window];
-    gSideBar.hidden = NO;
+
+    // 藏住原底栏，让视频扩展到底部，消除黑条
+    // 用 hidden=YES（而不是只改 alpha），触发抖音布局重算，视频画面铺满全屏，
+    // 点赞/收藏/作者标题等视频 UI 回到正确位置
+    if (!tabBar.hidden) {
+        tabBar.hidden = YES;
+        [tabBar.superview setNeedsLayout];
+        [tabBar.superview layoutIfNeeded];
+    }
+    tabBar.alpha = 0;
+    tabBar.userInteractionEnabled = NO;
 }
 
 static void DuoEnsureTimer(void) {
     if (!gSyncTimer) {
         gSyncTimer = [NSTimer scheduledTimerWithTimeInterval:0.4
-                                                      target:[DYYYDuoSideBarView class]
+                                                      target:[DYYYDuoBridgeDelegate class]
                                                     selector:@selector(duoTimerFired)
                                                     userInfo:nil
                                                      repeats:YES];
     }
 }
 
-@implementation DYYYDuoSideBarView (Timer)
+@interface DYYYDuoBridgeDelegate (Timer)
++ (void)duoTimerFired;
+@end
+
+@implementation DYYYDuoBridgeDelegate (Timer)
 + (void)duoTimerFired {
     DuoSyncTick();
 }
@@ -352,16 +272,14 @@ static void DuoEnsureTimer(void) {
 - (void)layoutSubviews {
     %orig;
     if (DuoShouldShow()) {
-        self.alpha = 0;
-        self.userInteractionEnabled = NO;
         DuoEnsureTimer();
         DuoSyncTick();
     } else if (gDuoWasOn) {
-        // 从宽屏切回窄屏或开关被关：恢复原底栏
+        gDuoWasOn = NO;
+        self.hidden = NO;
         self.alpha = 1;
         self.userInteractionEnabled = YES;
-        gDuoWasOn = NO;
-        gSideBar.hidden = YES;
+        if (gBridgeTBC) gBridgeTBC.view.hidden = YES;
         [gSyncTimer invalidate];
         gSyncTimer = nil;
     }
