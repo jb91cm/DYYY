@@ -5,7 +5,7 @@
 // 重试：第 2 次运行同样没接单（排队 15 分钟后被取消），再试一次，这次排队等久一点
 // 原理：隐藏原生的 AWENormalModeTabBar（alpha=0 + 禁触摸），在 keyWindow 右侧
 // 放一个竖向毛玻璃胶囊栏，图标复用原按钮的 currentImage，点击转发给原按钮，
-// 选中态（status==2）与角标（DUXBadge）实时同步。仅在宽屏（>=700pt，即 Duo 展开）生效。
+// 选中态（status==2）与角标（DUXBadge）实时同步。展开、合上都生效。
 
 #import "AwemeHeaders.h"
 #import "DYYYUtils.h"
@@ -17,7 +17,6 @@ static NSString *const kDuoSideBarKey = @"DYYYDuoSideBar";
 static const CGFloat kDuoBarWidth = 58.0;
 static const CGFloat kDuoBtnSize = 44.0;
 static const CGFloat kDuoBarPad = 10.0;
-static const CGFloat kDuoWideMin = 700.0;
 
 static BOOL DuoEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:kDuoSideBarKey];
@@ -31,7 +30,7 @@ static BOOL DuoShouldShow(void) {
     if (!DuoEnabled()) return NO;
     UIWindow *w = DuoKeyWindow();
     if (!w) return NO;
-    return w.bounds.size.width >= kDuoWideMin;
+    return YES;
 }
 
 // 递归查找某类的所有 view
