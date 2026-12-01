@@ -1,6 +1,7 @@
 // DYYYDuoSideBar.xm
 // Duo 侧边液态玻璃标签栏：把抖音底部栏变成 iPhone Duo 右侧竖向液态玻璃栏
 // 构建触发：启用 fork 工作流后的第一次编译
+// 重试：第 1 次运行因 GitHub macOS 机器满了没接单，重新触发
 // 原理：隐藏原生的 AWENormalModeTabBar（alpha=0 + 禁触摸），在 keyWindow 右侧
 // 放一个竖向毛玻璃胶囊栏，图标复用原按钮的 currentImage，点击转发给原按钮，
 // 选中态（status==2）与角标（DUXBadge）实时同步。仅在宽屏（>=700pt，即 Duo 展开）生效。
