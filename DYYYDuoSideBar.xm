@@ -42,32 +42,83 @@ static void DuoFindViews(UIView *view, Class cls, NSMutableArray *out) {
 static UIView *DuoFindTabBar(void) {
     UIWindow *w = DuoKeyWindow();
     if (!w) return nil;
+    // 先按类名找（41.2.0 结构）
     Class cls = NSClassFromString(@"AWENormalModeTabBar");
-    if (!cls) return nil;
-    NSMutableArray *arr = [NSMutableArray array];
-    DuoFindViews(w, cls, arr);
-    return arr.firstObject;
+    if (cls) {
+        NSMutableArray *arr = [NSMutableArray array];
+        DuoFindViews(w, cls, arr);
+        if (arr.firstObject) return arr.firstObject;
+    }
+    // 类名变了（41.3.0 可能改名）：按无障碍标签找底栏按钮，再取它们的公共父视图
+    NSArray *btns = DuoSortedSourceButtons(nil);
+    if (btns.count >= 3) {
+        UIView *common = ((UIView *)btns[0]).superview;
+        while (common && common != w) {
+            BOOL allInside = YES;
+            for (UIButton *b in btns) {
+                if (![b isDescendantOfView:common]) { allInside = NO; break; }
+            }
+            if (allInside) return common;
+            common = common.superview;
+        }
+    }
+    return nil;
 }
 
-// 取原底栏按钮（普通 tab + 号按钮），按 x 排序，跳过被隐藏的
+// 底栏按钮的无障碍标签（按 41.2.0 的 accessibilityLabel）
+static BOOL DuoIsTabLabel(NSString *label) {
+    if (!label) return NO;
+    NSArray *labels = @[@"首页", @"朋友", @"消息", @"商城", @"我"];
+    return [labels containsObject:label];
+}
+
+// 取原底栏按钮（普通 tab + 号按钮），按 x 排序
 static NSArray<UIButton *> *DuoSortedSourceButtons(UIView *tabBar) {
-    if (!tabBar) return @[];
-    Class g = NSClassFromString(@"AWENormalModeTabBarGeneralButton");
-    Class p = NSClassFromString(@"AWENormalModeTabBarGeneralPlusButton");
-    NSMutableArray *all = [NSMutableArray array];
-    if (g) DuoFindViews(tabBar, g, all);
-    if (p) DuoFindViews(tabBar, p, all);
     NSMutableArray *arr = [NSMutableArray array];
-    for (UIView *v in all) {
-        if (![v isKindOfClass:[UIButton class]]) continue;
-        [arr addObject:(UIButton *)v];
+    // 先按类名找（41.2.0 结构）
+    if (tabBar) {
+        Class g = NSClassFromString(@"AWENormalModeTabBarGeneralButton");
+        Class p = NSClassFromString(@"AWENormalModeTabBarGeneralPlusButton");
+        NSMutableArray *all = [NSMutableArray array];
+        if (g) DuoFindViews(tabBar, g, all);
+        if (p) DuoFindViews(tabBar, p, all);
+        for (UIView *v in all) {
+            if (![v isKindOfClass:[UIButton class]]) continue;
+            [arr addObject:(UIButton *)v];
+        }
     }
+    // 类名找不到或数量不对：按无障碍标签在全窗口找（41.3.0 改名也能工作）
+    if (arr.count < 3) {
+        UIWindow *w = DuoKeyWindow();
+        if (w) {
+            NSMutableArray *allBtns = [NSMutableArray array];
+            DuoCollectViews(w, [UIButton class], allBtns);
+            NSMutableArray *labelBtns = [NSMutableArray array];
+            for (UIButton *b in allBtns) {
+                if (DuoIsTabLabel(b.accessibilityLabel)) [labelBtns addObject:b];
+            }
+            if (labelBtns.count >= 3) {
+                [arr removeAllObjects];
+                [arr addObjectsFromArray:labelBtns];
+            }
+        }
+    }
+    // 按 x 排序；tabBar 为 nil 时用窗口坐标
+    UIView *ref = tabBar ?: DuoKeyWindow();
     [arr sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) {
-        CGPoint ca = [a.superview convertPoint:a.center toView:tabBar];
-        CGPoint cb = [b.superview convertPoint:b.center toView:tabBar];
+        CGPoint ca = [a.superview convertPoint:a.center toView:ref];
+        CGPoint cb = [b.superview convertPoint:b.center toView:ref];
         return [@(ca.x) compare:@(cb.x)];
     }];
-    return arr;
+    // 加号按钮（没有 tab 标签的）移到最后，即侧栏最下面
+    NSMutableArray *tabs = [NSMutableArray array];
+    NSMutableArray *others = [NSMutableArray array];
+    for (UIButton *b in arr) {
+        if (DuoIsTabLabel(b.accessibilityLabel)) [tabs addObject:b];
+        else [others addObject:b];
+    }
+    [tabs addObjectsFromArray:others];
+    return tabs;
 }
 
 // 在 view 子树里找第一个有文字的 UILabel
