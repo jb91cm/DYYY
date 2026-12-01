@@ -87,8 +87,7 @@ static NSString *DuoLabelTextInView(UIView *view) {
 }
 
 // 角标：DUXBadge -> 按 x 就近匹配到按钮 index，返回 index->文字（无文字则为空串表示红点）
-static NSDictionary<NSNumber *, NSString *> *DuoBadgeMapForTabBar(UIView *)tabBar
-                                                  buttons:(NSArray<UIButton *> *)buttons {
+static NSDictionary<NSNumber *, NSString *> *DuoBadgeMapForTabBar(UIView *tabBar, NSArray<UIButton *> *buttons) {
     NSMutableDictionary *map = [NSMutableDictionary dictionary];
     if (!tabBar || buttons.count == 0) return map;
     Class badgeCls = NSClassFromString(@"DUXBadge");
