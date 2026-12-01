@@ -13,6 +13,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 
 static NSString *const kDuoSideBarKey = @"DYYYDuoSideBar";
 
@@ -113,6 +114,144 @@ static NSDictionary<NSNumber *, NSString *> *DuoBadgeMapForTabBar(UIView *tabBar
     return map;
 }
 
+#pragma mark - Position adjustment (左右上下可调）
+
+static const void *kDuoOrigCenterKey = &kDuoOrigCenterKey;
+
+static double DuoOffsetForKey(NSString *key, double defValue) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    if ([v isKindOfClass:[NSString class]]) {
+        NSString *s = (NSString *)v;
+        if (s.length == 0) return defValue;
+        return [s doubleValue];
+    }
+    if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v doubleValue];
+    return defValue;
+}
+
+// 把 view 的中心移到 原始中心 + offset（用 associated object 记原始中心，避免重复累加）
+static void DuoShiftView(UIView *view, CGFloat dx, CGFloat dy) {
+    if (!view) return;
+    NSValue *orig = objc_getAssociatedObject(view, kDuoOrigCenterKey);
+    CGPoint base;
+    if (orig) {
+        base = [orig CGPointValue];
+    } else {
+        base = view.center;
+        objc_setAssociatedObject(view, kDuoOrigCenterKey, [NSValue valueWithCGPoint:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGPoint target = CGPointMake(base.x + dx, base.y + dy);
+    if (!CGPointEqualToPoint(view.center, target)) {
+        view.center = target;
+    }
+}
+
+// 恢复 view 到原始中心
+static void DuoRestoreView(UIView *view) {
+    if (!view) return;
+    NSValue *orig = objc_getAssociatedObject(view, kDuoOrigCenterKey);
+    if (orig) {
+        view.center = [orig CGPointValue];
+    }
+}
+
+// 递归收集某类的所有 view
+static void DuoCollectViews(UIView *view, Class cls, NSMutableArray *out) {
+    if (!view || !cls) return;
+    if ([view isKindOfClass:cls]) [out addObject:view];
+    for (UIView *s in view.subviews) DuoCollectViews(s, cls, out);
+}
+
+// 调整互动按钮（点赞/评论/收藏/分享）与搜索按钮的位置
+// 展开/合上各存一套偏移，按当前窗口宽度自动切换，折叠切换时重新抓原始位置，
+// 所以展开调好的不会带到合上，合上调好的也不会带到展开，横竖屏都对得上
+static BOOL gDuoLastWide = NO;
+static BOOL gDuoLastWideSet = NO;
+
+static void DuoClearStoredCenters(void) {
+    UIWindow *window = DuoKeyWindow();
+    if (!window) return;
+    Class feedBtnCls = NSClassFromString(@"AWEFeedVideoButton");
+    if (feedBtnCls) {
+        NSMutableArray *btns = [NSMutableArray array];
+        DuoCollectViews(window, feedBtnCls, btns);
+        for (UIView *b in btns) objc_setAssociatedObject(b, kDuoOrigCenterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    Class searchCls = NSClassFromString(@"AWESearchEntranceView");
+    if (searchCls) {
+        NSMutableArray *views = [NSMutableArray array];
+        DuoCollectViews(window, searchCls, views);
+        for (UIView *v in views) objc_setAssociatedObject(v, kDuoOrigCenterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DuoApplyPositionAdjustments(void) {
+    if (!DuoShouldShow()) return;
+    UIWindow *window = DuoKeyWindow();
+    if (!window) return;
+    BOOL isWide = window.bounds.size.width >= 700;
+    // 展开/合上切换时，布局变了，原始中心失效，清空后重新抓
+    if (!gDuoLastWideSet || gDuoLastWide != isWide) {
+        DuoClearStoredCenters();
+        gDuoLastWide = isWide;
+        gDuoLastWideSet = YES;
+    }
+    CGFloat ix, iy, sx, sy;
+    if (isWide) {
+        ix = (CGFloat)DuoOffsetForKey(@"DYYYDuoInteractX", -70);
+        iy = (CGFloat)DuoOffsetForKey(@"DYYYDuoInteractY", 0);
+        sx = (CGFloat)DuoOffsetForKey(@"DYYYDuoSearchX", 0);
+        sy = (CGFloat)DuoOffsetForKey(@"DYYYDuoSearchY", 0);
+    } else {
+        ix = (CGFloat)DuoOffsetForKey(@"DYYYDuoInteractXFolded", -70);
+        iy = (CGFloat)DuoOffsetForKey(@"DYYYDuoInteractYFolded", 0);
+        sx = (CGFloat)DuoOffsetForKey(@"DYYYDuoSearchXFolded", 0);
+        sy = (CGFloat)DuoOffsetForKey(@"DYYYDuoSearchYFolded", 0);
+    }
+
+    // 互动按钮：AWEFeedVideoButton（点赞/评论/收藏/分享）
+    Class feedBtnCls = NSClassFromString(@"AWEFeedVideoButton");
+    if (feedBtnCls) {
+        NSMutableArray *btns = [NSMutableArray array];
+        DuoCollectViews(window, feedBtnCls, btns);
+        for (UIView *b in btns) {
+            // 只调右侧的互动按钮（中心 x 在屏幕右 40% 内）
+            CGPoint c = [b.superview convertPoint:b.center toView:window];
+            if (c.x > window.bounds.size.width * 0.6) {
+                DuoShiftView(b, ix, iy);
+            }
+        }
+    }
+    // 搜索入口：AWESearchEntranceView
+    Class searchCls = NSClassFromString(@"AWESearchEntranceView");
+    if (searchCls) {
+        NSMutableArray *views = [NSMutableArray array];
+        DuoCollectViews(window, searchCls, views);
+        for (UIView *v in views) {
+            DuoShiftView(v, sx, sy);
+        }
+    }
+}
+
+// Duo 关闭时恢复所有被移过的位置
+static void DuoRestorePositions(void) {
+    gDuoLastWideSet = NO;
+    UIWindow *window = DuoKeyWindow();
+    if (!window) return;
+    Class feedBtnCls = NSClassFromString(@"AWEFeedVideoButton");
+    if (feedBtnCls) {
+        NSMutableArray *btns = [NSMutableArray array];
+        DuoCollectViews(window, feedBtnCls, btns);
+        for (UIView *b in btns) DuoRestoreView(b);
+    }
+    Class searchCls = NSClassFromString(@"AWESearchEntranceView");
+    if (searchCls) {
+        NSMutableArray *views = [NSMutableArray array];
+        DuoCollectViews(window, searchCls, views);
+        for (UIView *v in views) DuoRestoreView(v);
+    }
+}
+
 #pragma mark - Bridge delegate
 
 @interface DYYYDuoBridgeDelegate : NSObject <UITabBarControllerDelegate>
@@ -153,12 +292,14 @@ static void DuoSyncTick(void) {
             if (gBridgeTBC) {
                 gBridgeTBC.view.hidden = YES;
             }
+            DuoRestorePositions();
             [gSyncTimer invalidate];
             gSyncTimer = nil;
         }
         return;
     }
     gDuoWasOn = YES;
+    DuoApplyPositionAdjustments();
     UIWindow *window = DuoKeyWindow();
     UIView *tabBar = DuoFindTabBar();
     if (!window || !tabBar) return;
